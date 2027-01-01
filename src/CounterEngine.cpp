@@ -12,6 +12,14 @@ CounterEngine& CounterEngine::get() {
     return instance;
 }
 
+bool CounterEngine::is60TpsMode() const {
+    return Mod::get()->getSettingValue<bool>("tps-60-mode");
+}
+
+int64_t CounterEngine::getCurrentFrame() const {
+    return is60TpsMode() ? (m_currentTick / 4) : m_currentTick;
+}
+
 double CounterEngine::expectedTimeForPrecision(const std::vector<WindowSample>& samples, double L) {
     if (samples.empty()) return 0.0;
     constexpr double kRespawnSec = 0.5;
@@ -21,7 +29,7 @@ double CounterEngine::expectedTimeForPrecision(const std::vector<WindowSample>& 
     double expectedTa = 0.0;
     for (const auto& s : samples) {
         double t_i = s.timeSec + kRespawnSec;
-        double w_i = static_cast<double>(s.windowFrames) / 240.0;
+        double w_i = static_cast<double>(s.windowFrames) / s.rateHz;
         double sigma_i = 0.5 * w_i * L;
         double p_i = std::erf(sigma_i * kInvSqrt2);
         double q_i = 1.0 - p_i;
@@ -54,15 +62,60 @@ double CounterEngine::computeRawPrecision(const std::vector<WindowSample>& sampl
     return 0.5 * (lo + hi);
 }
 
+void CounterEngine::captureFrameFix(PlayLayer* pl) {
+    if (!pl || !pl->m_player1) return;
+    FrameFixPoint fp;
+    fp.frame = m_currentTick;
+    auto p1Pos = pl->m_player1->getPosition();
+    fp.p1x = p1Pos.x;
+    fp.p1y = p1Pos.y;
+    fp.p1rot = pl->m_player1->getRotation();
+    fp.p1yVel = pl->m_player1->m_yVelocity;
+
+    if (pl->m_player2 && pl->m_gameState.m_isDualMode) {
+        fp.hasP2 = true;
+        auto p2Pos = pl->m_player2->getPosition();
+        fp.p2x = p2Pos.x;
+        fp.p2y = p2Pos.y;
+        fp.p2rot = pl->m_player2->getRotation();
+        fp.p2yVel = pl->m_player2->m_yVelocity;
+    }
+    m_frameFixes.push_back(fp);
+}
+
+void CounterEngine::applyFrameFixUpTo(PlayLayer* pl, int64_t limitFrame) {
+    if (!pl || !pl->m_player1 || m_frameFixes.empty()) return;
+    if (!Mod::get()->getSettingValue<bool>("frame-fix")) return;
+
+    while (m_fixCursor < m_frameFixes.size() && m_frameFixes[m_fixCursor].frame < m_currentTick) {
+        m_fixCursor++;
+    }
+    if (m_fixCursor < m_frameFixes.size()) {
+        const auto& fp = m_frameFixes[m_fixCursor];
+        if (fp.frame == m_currentTick && fp.frame < limitFrame) {
+            pl->m_player1->setPosition({fp.p1x, fp.p1y});
+            pl->m_player1->setRotation(fp.p1rot);
+            pl->m_player1->m_yVelocity = fp.p1yVel;
+            if (fp.hasP2 && pl->m_player2) {
+                pl->m_player2->setPosition({fp.p2x, fp.p2y});
+                pl->m_player2->setRotation(fp.p2rot);
+                pl->m_player2->m_yVelocity = fp.p2yVel;
+            }
+            m_fixCursor++;
+        }
+    }
+}
+
 void CounterEngine::onLevelInit(PlayLayer* pl) {
-    m_currentFrame = 0;
+    m_currentTick = 0;
     m_counts = {};
     m_lastWindow = {};
     m_samples.clear();
     m_rawPrecision = 0.0;
-    m_p1PressFrame = -1;
-    m_p2PressFrame = -1;
+    m_p1PressTick = -1;
+    m_p2PressTick = -1;
     m_replayCursor = 0;
+    m_fixCursor = 0;
     m_levelFinished = false;
     m_acPendingReset = false;
 
@@ -73,6 +126,7 @@ void CounterEngine::onLevelInit(PlayLayer* pl) {
             m_levelId = newId;
             m_levelName = newName;
             m_inputs.clear();
+            m_frameFixes.clear();
             m_mode = CounterMode::Live;
             if (m_levelId > 0) {
                 loadCountsForLevel(m_levelId);
@@ -82,15 +136,17 @@ void CounterEngine::onLevelInit(PlayLayer* pl) {
 }
 
 void CounterEngine::onLevelReset(PlayLayer* pl) {
-    m_currentFrame = 0;
-    m_p1PressFrame = -1;
-    m_p2PressFrame = -1;
+    m_currentTick = 0;
+    m_p1PressTick = -1;
+    m_p2PressTick = -1;
     m_replayCursor = 0;
+    m_fixCursor = 0;
     m_levelFinished = false;
     m_acPendingReset = false;
 
     if (m_mode == CounterMode::Recording) {
         m_inputs.clear();
+        m_frameFixes.clear();
         m_counts = {};
         m_lastWindow = {};
         m_samples.clear();
@@ -108,7 +164,7 @@ void CounterEngine::onLevelQuit() {
         m_mode = CounterMode::Live;
     }
     m_acPendingReset = false;
-    m_currentFrame = 0;
+    m_currentTick = 0;
 }
 
 void CounterEngine::onLevelComplete(PlayLayer* pl) {
@@ -126,15 +182,16 @@ void CounterEngine::onPlayerDeath(PlayLayer* pl) {
     }
 }
 
-int64_t CounterEngine::getShiftedFrameForIndex(size_t idx) const {
+int64_t CounterEngine::getShiftedTickForIndex(size_t idx) const {
     int64_t f = m_inputs[idx].frame;
     if (m_mode == CounterMode::AutoCounting && idx == m_acIndex) {
-        f = std::max<int64_t>(0, f + m_acDelta);
+        f = std::max<int64_t>(0, f + static_cast<int64_t>(m_acDelta) * getStepTicks());
     }
     return f;
 }
 
-void CounterEngine::onPhysicsStep(GJBaseGameLayer* layer) {
+void CounterEngine::onPhysicsStep(GJBaseGameLayer* layer, bool isHalfTick, bool isLastTick) {
+    if (isHalfTick) return;
     auto* pl = typeinfo_cast<PlayLayer*>(layer);
     if (!pl) return;
 
@@ -144,10 +201,21 @@ void CounterEngine::onPhysicsStep(GJBaseGameLayer* layer) {
         return;
     }
 
-    if ((m_mode == CounterMode::Replaying || m_mode == CounterMode::AutoCounting) && !m_inputs.empty()) {
+    if (m_mode == CounterMode::Recording) {
+        // Capture Frame Fix every 4 ticks (60Hz) for zero-desync replay
+        if ((m_currentTick % 4) == 0) {
+            captureFrameFix(pl);
+        }
+    } else if ((m_mode == CounterMode::Replaying || m_mode == CounterMode::AutoCounting) && !m_inputs.empty()) {
+        // Apply Frame Fix: full run in Replay mode, only before tested click in Auto-Count mode
+        int64_t fixLimit = (m_mode == CounterMode::AutoCounting && m_acIndex < m_inputs.size())
+            ? std::min(m_inputs[m_acIndex].frame, getShiftedTickForIndex(m_acIndex))
+            : INT64_MAX;
+        applyFrameFixUpTo(pl, fixLimit);
+
         while (m_replayCursor < m_inputs.size()) {
-            int64_t targetFrame = getShiftedFrameForIndex(m_replayCursor);
-            if (targetFrame > m_currentFrame) {
+            int64_t targetTick = getShiftedTickForIndex(m_replayCursor);
+            if (targetTick > m_currentTick) {
                 break;
             }
             const auto& ev = m_inputs[m_replayCursor];
@@ -160,28 +228,30 @@ void CounterEngine::onPhysicsStep(GJBaseGameLayer* layer) {
                     m_counts.totalClicks++;
                 }
                 if (ev.counted && ev.windowFrames > 0) {
-                    classifyAndRecordWindow(ev.windowFrames, m_currentFrame);
+                    classifyAndRecordWindow(ev.windowFrames, m_currentTick);
                 }
             }
             m_replayCursor++;
         }
 
-        if (m_mode == CounterMode::AutoCounting && m_currentFrame >= m_acTargetSurviveFrame) {
+        if (m_mode == CounterMode::AutoCounting && m_currentTick >= m_acTargetSurviveTick) {
             advanceAutoCountTest(pl, true);
             return;
         }
     }
 
-    m_currentFrame++;
+    m_currentTick++;
 }
 
 void CounterEngine::onHandleButton(GJBaseGameLayer* layer, bool down, int button, bool isPlayer1) {
     if (m_injectingInput) return;
-    if (!typeinfo_cast<PlayLayer*>(layer)) return;
+    auto* pl = typeinfo_cast<PlayLayer*>(layer);
+    if (!pl) return;
 
     if (m_mode == CounterMode::Recording) {
+        int step = getStepTicks();
         InputEvent ev;
-        ev.frame = m_currentFrame;
+        ev.frame = (m_currentTick / step) * step;
         ev.down = down;
         ev.button = button;
         ev.isPlayer1 = isPlayer1;
@@ -193,31 +263,32 @@ void CounterEngine::onHandleButton(GJBaseGameLayer* layer, bool down, int button
     }
 
     if (m_mode == CounterMode::Live) {
-        int64_t& pressRef = isPlayer1 ? m_p1PressFrame : m_p2PressFrame;
+        int64_t& pressRef = isPlayer1 ? m_p1PressTick : m_p2PressTick;
         if (down) {
             m_counts.totalClicks++;
-            pressRef = m_currentFrame;
+            pressRef = m_currentTick;
         } else if (pressRef >= 0) {
-            int holdFrames = static_cast<int>(std::max<int64_t>(1, m_currentFrame - pressRef));
+            int step = getStepTicks();
+            int holdSteps = static_cast<int>(std::max<int64_t>(1, (m_currentTick - pressRef + step - 1) / step));
             pressRef = -1;
-            if (holdFrames <= 10) {
-                classifyAndRecordWindow(holdFrames, m_currentFrame);
+            if (holdSteps <= 10) {
+                classifyAndRecordWindow(holdSteps, m_currentTick);
             }
         }
     }
 }
 
-void CounterEngine::classifyAndRecordWindow(int windowFrames, int64_t atFrame) {
+void CounterEngine::classifyAndRecordWindow(int windowFrames, int64_t atTick) {
     windowFrames = std::max(1, windowFrames);
     if (windowFrames <= 10) {
         m_counts.buckets[windowFrames - 1]++;
         m_counts.totalCounted++;
-        m_samples.push_back({static_cast<double>(atFrame) / 240.0, windowFrames});
+        m_samples.push_back({static_cast<double>(atTick) / 240.0, windowFrames, getActiveRateHz()});
         m_rawPrecision = computeRawPrecision(m_samples);
 
         m_lastWindow.valid = true;
         m_lastWindow.windowFrames = windowFrames;
-        m_lastWindow.triggerFrame = atFrame;
+        m_lastWindow.triggerFrame = getCurrentFrame();
         m_lastWindow.label = fmt::format("{}f", windowFrames);
 
         if (windowFrames <= 4) {
@@ -239,6 +310,7 @@ void CounterEngine::playWindowDing(int windowFrames) {
 
 void CounterEngine::startRecording() {
     m_inputs.clear();
+    m_frameFixes.clear();
     m_counts = {};
     m_lastWindow = {};
     m_samples.clear();
@@ -285,7 +357,7 @@ void CounterEngine::selectNextAutoCountTarget(PlayLayer* pl) {
     m_acEarliestSafe = 0;
     m_acLatestSafe = 0;
     m_acDelta = -1;
-    m_acTargetSurviveFrame = std::max<int64_t>(0, m_inputs[m_acIndex].frame + m_acDelta) + lookahead;
+    m_acTargetSurviveTick = getShiftedTickForIndex(m_acIndex) + lookahead;
     m_acPendingReset = true;
 }
 
@@ -296,20 +368,21 @@ void CounterEngine::advanceAutoCountTest(PlayLayer* pl, bool survived) {
     }
     int maxRadius = static_cast<int>(Mod::get()->getSettingValue<int64_t>("autocount-radius"));
     int64_t lookahead = Mod::get()->getSettingValue<int64_t>("autocount-lookahead");
+    int step = getStepTicks();
 
     if (m_acTestingEarlier) {
         if (survived) {
             m_acEarliestSafe = m_acDelta;
-            if (std::abs(m_acDelta) < maxRadius && (m_inputs[m_acIndex].frame + m_acDelta) > 0) {
+            if (std::abs(m_acDelta) < maxRadius && (m_inputs[m_acIndex].frame + static_cast<int64_t>(m_acDelta) * step) > 0) {
                 m_acDelta -= 1;
-                m_acTargetSurviveFrame = std::max<int64_t>(0, m_inputs[m_acIndex].frame + m_acDelta) + lookahead;
+                m_acTargetSurviveTick = getShiftedTickForIndex(m_acIndex) + lookahead;
                 m_acPendingReset = true;
                 return;
             }
         }
         m_acTestingEarlier = false;
         m_acDelta = 1;
-        m_acTargetSurviveFrame = m_inputs[m_acIndex].frame + m_acDelta + lookahead;
+        m_acTargetSurviveTick = getShiftedTickForIndex(m_acIndex) + lookahead;
         m_acPendingReset = true;
         return;
     } else {
@@ -317,7 +390,7 @@ void CounterEngine::advanceAutoCountTest(PlayLayer* pl, bool survived) {
             m_acLatestSafe = m_acDelta;
             if (m_acDelta < maxRadius) {
                 m_acDelta += 1;
-                m_acTargetSurviveFrame = m_inputs[m_acIndex].frame + m_acDelta + lookahead;
+                m_acTargetSurviveTick = getShiftedTickForIndex(m_acIndex) + lookahead;
                 m_acPendingReset = true;
                 return;
             }
@@ -359,6 +432,7 @@ bool CounterEngine::startReplay(PlayLayer* pl) {
     m_samples.clear();
     m_rawPrecision = 0.0;
     m_replayCursor = 0;
+    m_fixCursor = 0;
     m_acPendingReset = true;
     return true;
 }
@@ -371,6 +445,7 @@ void CounterEngine::stopReplay() {
 
 void CounterEngine::clearRecordedData() {
     m_inputs.clear();
+    m_frameFixes.clear();
     m_counts = {};
     m_lastWindow = {};
     m_samples.clear();
@@ -387,17 +462,18 @@ bool CounterEngine::hasCountedWindows() const {
 }
 
 std::string CounterEngine::getStatusText() const {
+    const char* tpsTag = is60TpsMode() ? "60TPS" : "240TPS";
     switch (m_mode) {
         case CounterMode::Live:
-            return "";
+            return tpsTag;
         case CounterMode::Recording:
-            return fmt::format("REC {}", m_inputs.size());
+            return fmt::format("REC {} | {}", m_inputs.size(), tpsTag);
         case CounterMode::AutoCounting:
             return fmt::format("COUNT {}/{} ({:+}f)", m_acIndex + 1, m_inputs.size(), m_acDelta);
         case CounterMode::Replaying:
-            return "REPLAY";
+            return fmt::format("REPLAY | {}", tpsTag);
     }
-    return "";
+    return tpsTag;
 }
 
 void CounterEngine::saveCountsForLevel() {
