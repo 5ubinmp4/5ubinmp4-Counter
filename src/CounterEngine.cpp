@@ -1,4 +1,5 @@
 #include "CounterEngine.hpp"
+#include "CounterHUD.hpp"
 
 #include <fmt/format.h>
 #include <algorithm>
@@ -136,6 +137,7 @@ void CounterEngine::onLevelInit(PlayLayer* pl) {
 }
 
 void CounterEngine::onLevelReset(PlayLayer* pl) {
+    CounterHUD::clearWorldMarkers(pl);
     m_currentTick = 0;
     m_p1PressTick = -1;
     m_p2PressTick = -1;
@@ -202,12 +204,10 @@ void CounterEngine::onPhysicsStep(GJBaseGameLayer* layer, bool isHalfTick, bool 
     }
 
     if (m_mode == CounterMode::Recording) {
-        // Capture Frame Fix every 4 ticks (60Hz) for zero-desync replay
         if ((m_currentTick % 4) == 0) {
             captureFrameFix(pl);
         }
     } else if ((m_mode == CounterMode::Replaying || m_mode == CounterMode::AutoCounting) && !m_inputs.empty()) {
-        // Apply Frame Fix: full run in Replay mode, only before tested click in Auto-Count mode
         int64_t fixLimit = (m_mode == CounterMode::AutoCounting && m_acIndex < m_inputs.size())
             ? std::min(m_inputs[m_acIndex].frame, getShiftedTickForIndex(m_acIndex))
             : INT64_MAX;
@@ -228,7 +228,7 @@ void CounterEngine::onPhysicsStep(GJBaseGameLayer* layer, bool isHalfTick, bool 
                     m_counts.totalClicks++;
                 }
                 if (ev.counted && ev.windowFrames > 0) {
-                    classifyAndRecordWindow(ev.windowFrames, m_currentTick);
+                    classifyAndRecordWindow(pl, ev.windowFrames, m_currentTick, ev.isPlayer1);
                 }
             }
             m_replayCursor++;
@@ -272,13 +272,13 @@ void CounterEngine::onHandleButton(GJBaseGameLayer* layer, bool down, int button
             int holdSteps = static_cast<int>(std::max<int64_t>(1, (m_currentTick - pressRef + step - 1) / step));
             pressRef = -1;
             if (holdSteps <= 10) {
-                classifyAndRecordWindow(holdSteps, m_currentTick);
+                classifyAndRecordWindow(pl, holdSteps, m_currentTick, isPlayer1);
             }
         }
     }
 }
 
-void CounterEngine::classifyAndRecordWindow(int windowFrames, int64_t atTick) {
+void CounterEngine::classifyAndRecordWindow(PlayLayer* pl, int windowFrames, int64_t atTick, bool isPlayer1) {
     windowFrames = std::max(1, windowFrames);
     if (windowFrames <= 10) {
         m_counts.buckets[windowFrames - 1]++;
@@ -290,6 +290,13 @@ void CounterEngine::classifyAndRecordWindow(int windowFrames, int64_t atTick) {
         m_lastWindow.windowFrames = windowFrames;
         m_lastWindow.triggerFrame = getCurrentFrame();
         m_lastWindow.label = fmt::format("{}f", windowFrames);
+
+        if (m_mode != CounterMode::AutoCounting && pl && pl->m_player1) {
+            CCPoint pos = (!isPlayer1 && pl->m_player2 && pl->m_gameState.m_isDualMode)
+                ? pl->m_player2->getPosition()
+                : pl->m_player1->getPosition();
+            CounterHUD::spawnWorldMarker(pl, pos, windowFrames);
+        }
 
         if (windowFrames <= 4) {
             playWindowDing(windowFrames);
@@ -400,7 +407,7 @@ void CounterEngine::advanceAutoCountTest(PlayLayer* pl, bool survived) {
         ev.earliestDelta = m_acEarliestSafe;
         ev.latestDelta = m_acLatestSafe;
         ev.windowFrames = (m_acLatestSafe - m_acEarliestSafe) + 1;
-        classifyAndRecordWindow(ev.windowFrames, ev.frame);
+        classifyAndRecordWindow(pl, ev.windowFrames, ev.frame, ev.isPlayer1);
 
         m_acIndex++;
         selectNextAutoCountTarget(pl);
