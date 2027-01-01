@@ -14,8 +14,8 @@ class $modify(CounterPlayLayer, PlayLayer) {
         CounterHUD* m_hud = nullptr;
     };
 
-    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
-        if (!PlayLayer::init(level, useReplay, dontCreateObjects)) {
+    bool init(GJGameLevel* level, bool dontCreateObjects) {
+        if (!PlayLayer::init(level, dontCreateObjects)) {
             return false;
         }
 
@@ -100,4 +100,15 @@ class $modify(CounterPauseLayer, PauseLayer) {
             leftMenu->updateLayout();
         } else {
             auto* menu = CCMenu::create();
-            menu->setPosition({48.0f, 44.0f
+            menu->setPosition({48.0f, 44.0f});
+            menu->addChild(btn);
+            this->addChild(menu, 10);
+        }
+    }
+
+    void onOpenCounterPanel(CCObject*) {
+        if (auto* popup = ControlPopup::create()) {
+            popup->show();
+        }
+    }
+};
