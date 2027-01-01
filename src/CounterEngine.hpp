@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Geode/Geode.hpp>
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -18,17 +19,19 @@ struct InputEvent {
     int button = 1;
     bool isPlayer1 = true;
 
-    // Counted frame window results (at 240 TPS)
     bool counted = false;
-    int earliestDelta = 0; // <= 0
-    int latestDelta = 0;   // >= 0
-    int windowFrames = 0;  // latestDelta - earliestDelta + 1
+    int earliestDelta = 0;
+    int latestDelta = 0;
+    int windowFrames = 0;
+};
+
+struct WindowSample {
+    double timeSec = 0.0;
+    int windowFrames = 1;
 };
 
 struct TierCounts {
-    int fp240 = 0; // 1f at 240 TPS
-    int fp120 = 0; // 2f at 240 TPS
-    int fp60 = 0;  // 3-4f at 240 TPS
+    std::array<int, 10> buckets{}; // index 0 = 1f, ..., index 9 = 10f
     int totalCounted = 0;
     int totalClicks = 0;
 };
@@ -36,9 +39,7 @@ struct TierCounts {
 struct LastWindowInfo {
     bool valid = false;
     int windowFrames = 0;
-    double equivFps = 0.0;
     std::string label;
-    int tier = 0; // 3 = 240fps, 2 = 120fps, 1 = 60fps, 0 = normal
     int64_t triggerFrame = 0;
 };
 
@@ -55,7 +56,6 @@ public:
     void onPhysicsStep(GJBaseGameLayer* layer);
     void onHandleButton(GJBaseGameLayer* layer, bool down, int button, bool isPlayer1);
 
-    // Controls from Pause Menu
     void startRecording();
     void stopRecording();
     bool startAutoCount(PlayLayer* pl);
@@ -68,6 +68,7 @@ public:
     int64_t getCurrentFrame() const { return m_currentFrame; }
     const TierCounts& getCounts() const { return m_counts; }
     const LastWindowInfo& getLastWindow() const { return m_lastWindow; }
+    double getRawPrecision() const { return m_rawPrecision; }
     size_t getRecordedCount() const { return m_inputs.size(); }
     bool hasCountedWindows() const;
     bool isInjectingInput() const { return m_injectingInput; }
@@ -80,12 +81,15 @@ public:
 private:
     CounterEngine() = default;
 
+    static double expectedTimeForPrecision(const std::vector<WindowSample>& samples, double L);
+    static double computeRawPrecision(const std::vector<WindowSample>& samples);
+
     void classifyAndRecordWindow(int windowFrames, int64_t atFrame);
     void advanceAutoCountTest(PlayLayer* pl, bool survived);
     void selectNextAutoCountTarget(PlayLayer* pl);
     void finishAutoCount(PlayLayer* pl);
     int64_t getShiftedFrameForIndex(size_t idx) const;
-    void playWindowDing(int tier);
+    void playWindowDing(int windowFrames);
 
     CounterMode m_mode = CounterMode::Live;
     int m_levelId = 0;
@@ -95,15 +99,12 @@ private:
     bool m_injectingInput = false;
     bool m_levelFinished = false;
 
-    // Live mode hold tracking
     int64_t m_p1PressFrame = -1;
     int64_t m_p2PressFrame = -1;
 
-    // Recorded macro + window data
     std::vector<InputEvent> m_inputs;
     size_t m_replayCursor = 0;
 
-    // Auto-count state machine
     size_t m_acIndex = 0;
     int m_acDelta = 0;
     bool m_acTestingEarlier = true;
@@ -114,4 +115,6 @@ private:
 
     TierCounts m_counts;
     LastWindowInfo m_lastWindow;
+    std::vector<WindowSample> m_samples;
+    double m_rawPrecision = 0.0;
 };
