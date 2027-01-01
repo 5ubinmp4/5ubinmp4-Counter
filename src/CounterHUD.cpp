@@ -3,6 +3,7 @@
 
 #include <fmt/format.h>
 #include <algorithm>
+#include <cmath>
 
 using namespace geode::prelude;
 
@@ -21,6 +22,63 @@ ccColor3B CounterHUD::colorForWindow(int f) {
     };
     int idx = std::clamp(f - 1, 0, 9);
     return kPalette[idx];
+}
+
+void CounterHUD::spawnWorldMarker(PlayLayer* pl, CCPoint worldPos, int windowFrames) {
+    if (!pl || !pl->m_objectLayer) return;
+    if (!Mod::get()->getSettingValue<bool>("enabled")) return;
+
+    auto* container = pl->m_objectLayer->getChildByID("5ubinmp4-world-markers");
+    if (!container) {
+        container = CCNode::create();
+        container->setID("5ubinmp4-world-markers");
+        pl->m_objectLayer->addChild(container, 1500);
+    }
+
+    auto* marker = CCNode::create();
+    marker->setPosition(worldPos);
+    container->addChild(marker);
+
+    auto* ring = CCDrawNode::create();
+    constexpr int kSegments = 28;
+    constexpr float kRadius = 18.5f;
+    constexpr float kTwoPi = 6.28318530718f;
+
+    ccColor3B c3 = colorForWindow(windowFrames);
+    ccColor4F outlineCol{0.0f, 0.0f, 0.0f, 0.65f};
+    ccColor4F ringCol{c3.r / 255.0f, c3.g / 255.0f, c3.b / 255.0f, 0.96f};
+
+    for (int i = 0; i < kSegments; ++i) {
+        float a0 = kTwoPi * static_cast<float>(i) / kSegments;
+        float a1 = kTwoPi * static_cast<float>(i + 1) / kSegments;
+        CCPoint p0{std::cos(a0) * kRadius, std::sin(a0) * kRadius};
+        CCPoint p1{std::cos(a1) * kRadius, std::sin(a1) * kRadius};
+        ring->drawSegment(p0, p1, 2.6f, outlineCol);
+        ring->drawSegment(p0, p1, 1.55f, ringCol);
+    }
+    marker->addChild(ring);
+
+    auto* lbl = CCLabelBMFont::create(fmt::format("{}f", windowFrames).c_str(), "bigFont.fnt");
+    lbl->setColor(c3);
+    lbl->setAnchorPoint({0.0f, 0.5f});
+    lbl->setScale(0.55f);
+    lbl->setPosition({kRadius + 6.0f, 10.0f});
+    marker->addChild(lbl);
+
+    marker->setScale(0.55f);
+    marker->runAction(CCSequence::create(
+        CCEaseOut::create(CCScaleTo::create(0.09f, 1.0f), 2.5f),
+        CCDelayTime::create(1.5f),
+        CCRemoveSelf::create(),
+        nullptr
+    ));
+}
+
+void CounterHUD::clearWorldMarkers(PlayLayer* pl) {
+    if (!pl || !pl->m_objectLayer) return;
+    if (auto* container = pl->m_objectLayer->getChildByID("5ubinmp4-world-markers")) {
+        container->removeAllChildrenWithCleanup(true);
+    }
 }
 
 CounterHUD* CounterHUD::create() {
@@ -49,7 +107,6 @@ bool CounterHUD::init() {
         this->addChild(m_bucketLabels[i]);
     }
 
-    // Bottom-left: NaN GD Raw Precision
     m_rawTitleLabel = CCLabelBMFont::create("Raw Precision", "bigFont.fnt");
     m_rawTitleLabel->setColor({205, 215, 230});
     this->addChild(m_rawTitleLabel);
@@ -58,7 +115,6 @@ bool CounterHUD::init() {
     m_rawValueLabel->setColor({255, 255, 255});
     this->addChild(m_rawValueLabel);
 
-    // Bottom-right: Last window popup + Frame/Clicks
     m_lastWindowLabel = CCLabelBMFont::create("", "bigFont.fnt");
     this->addChild(m_lastWindowLabel);
 
@@ -87,7 +143,6 @@ void CounterHUD::refresh() {
 
     auto winSize = CCDirector::sharedDirector()->getWinSize();
 
-    // --- TOP-LEFT: 5ubinmp4 Counter + 1f..10f stack ---
     std::string status = eng.getStatusText();
     if (status.empty()) {
         m_titleLabel->setString("5ubinmp4 Counter");
@@ -111,17 +166,15 @@ void CounterHUD::refresh() {
         lbl->setAnchorPoint({0.0f, 1.0f});
         lbl->setPosition({10.0f, y});
 
-        // Subtle pulse on the bucket that just triggered
         float pulse = 1.0f;
-        if (lw.valid && lw.windowFrames == (i + 1) && age >= 0 && age < 36) {
-            pulse = 1.0f + 0.18f * (1.0f - static_cast<float>(age) / 36.0f);
+        if (lw.valid && lw.windowFrames == (i + 1) && age >= 0 && age < 18) {
+            pulse = 1.0f + 0.18f * (1.0f - static_cast<float>(age) / 18.0f);
         }
         lbl->setScale(rowScale * pulse);
         lbl->setOpacity(c.buckets[i] > 0 ? opacity : static_cast<GLubyte>(opacity * 0.55f));
         y -= lineStep;
     }
 
-    // --- BOTTOM-LEFT: Raw Precision (NaN GD signature corner) ---
     m_rawTitleLabel->setAnchorPoint({0.0f, 0.0f});
     m_rawTitleLabel->setScale(scale * 0.62f);
     m_rawTitleLabel->setOpacity(static_cast<GLubyte>(opacity * 0.85f));
@@ -143,7 +196,6 @@ void CounterHUD::refresh() {
         m_rawValueLabel->setColor({235, 245, 255});
     }
 
-    // --- BOTTOM-RIGHT: Last Window Popup + Frame/Clicks ---
     if (showFrame && showClicks) {
         m_metaLabel->setString(fmt::format("Frame: {} | Clicks: {}", eng.getCurrentFrame(), c.totalClicks).c_str());
         m_metaLabel->setVisible(true);
@@ -161,15 +213,16 @@ void CounterHUD::refresh() {
     m_metaLabel->setOpacity(static_cast<GLubyte>(opacity * 0.85f));
     m_metaLabel->setPosition({winSize.width - 10.0f, 8.0f});
 
-    if (lw.valid && age >= 0 && age < 280) {
+    int64_t fadeMax = eng.is60TpsMode() ? 75 : 280;
+    if (lw.valid && age >= 0 && age < fadeMax) {
         m_lastWindowLabel->setVisible(true);
         m_lastWindowLabel->setString(lw.label.c_str());
         m_lastWindowLabel->setColor(colorForWindow(lw.windowFrames));
         m_lastWindowLabel->setAnchorPoint({1.0f, 0.0f});
 
-        float pop = (age < 24) ? (1.0f + 0.25f * (1.0f - static_cast<float>(age) / 24.0f)) : 1.0f;
-        float fade = (age > 200) ? (1.0f - static_cast<float>(age - 200) / 80.0f) : 1.0f;
-        m_lastWindowLabel->setScale(scale * 1.25f * pop);
+        float fadeStart = fadeMax * 0.7f;
+        float fade = (age > fadeStart) ? (1.0f - static_cast<float>(age - fadeStart) / (fadeMax - fadeStart)) : 1.0f;
+        m_lastWindowLabel->setScale(scale * 1.25f);
         m_lastWindowLabel->setOpacity(static_cast<GLubyte>(opacity * std::clamp(fade, 0.0f, 1.0f)));
         m_lastWindowLabel->setPosition({winSize.width - 10.0f, 24.0f * (scale / 0.55f)});
     } else {
