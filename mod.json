@@ -1,0 +1,112 @@
+{
+    "geode": "6.1.0",
+    "gd": {
+        "win": "2.2091",
+        "android": "2.2091",
+        "mac": "2.2091",
+        "ios": "2.2091"
+    },
+    "id": "5ubinmp4.5ubinmp4counter",
+    "name": "5ubinmp4 Counter",
+    "version": "v1.0.0",
+    "developer": "5ubinmp4",
+    "description": "NaN GD & Antic's Counter inspired Frame Window Counter for Geometry Dash.",
+    "tags": [
+        "gameplay",
+        "utility",
+        "interface",
+        "offline"
+    ],
+    "settings": {
+        "enabled": {
+            "type": "bool",
+            "name": "Enable HUD Overlay",
+            "description": "Show the 5ubinmp4 Counter HUD while playing levels.",
+            "default": true
+        },
+        "hud-position": {
+            "type": "string",
+            "name": "HUD Position",
+            "description": "Corner where the frame counter HUD is anchored.",
+            "default": "top-left",
+            "one-of": [
+                "top-left",
+                "top-right",
+                "bottom-left",
+                "bottom-right"
+            ]
+        },
+        "hud-scale": {
+            "type": "float",
+            "name": "HUD Scale",
+            "description": "Scale of the counter overlay text.",
+            "default": 0.55,
+            "min": 0.25,
+            "max": 1.25,
+            "control": {
+                "slider": true,
+                "slider-step": 0.05
+            }
+        },
+        "hud-opacity": {
+            "type": "int",
+            "name": "HUD Opacity",
+            "description": "Text opacity (0-255).",
+            "default": 235,
+            "min": 50,
+            "max": 255,
+            "control": {
+                "slider": true,
+                "slider-step": 5
+            }
+        },
+        "show-frame-number": {
+            "type": "bool",
+            "name": "Show Physics Frame (240 TPS)",
+            "description": "Display the current 240 TPS physics frame counter.",
+            "default": true
+        },
+        "show-click-count": {
+            "type": "bool",
+            "name": "Show Click Counter",
+            "description": "Display total clicks in the current attempt.",
+            "default": true
+        },
+        "window-ding-sfx": {
+            "type": "bool",
+            "name": "Frame Perfect Ding SFX",
+            "description": "Play a subtle ding sound when a 60fps/120fps/240fps frame window triggers.",
+            "default": true
+        },
+        "autocount-radius": {
+            "type": "int",
+            "name": "Auto-Count Search Radius (frames)",
+            "description": "Maximum frames earlier/later to test per click at 240 TPS (default 12 = 50ms).",
+            "default": 12,
+            "min": 2,
+            "max": 48,
+            "control": {
+                "slider": true,
+                "slider-step": 1
+            }
+        },
+        "autocount-lookahead": {
+            "type": "int",
+            "name": "Auto-Count Lookahead (frames)",
+            "description": "How many 240 TPS frames after a shifted click the player must survive to count as safe.",
+            "default": 90,
+            "min": 20,
+            "max": 360,
+            "control": {
+                "slider": true,
+                "slider-step": 10
+            }
+        },
+        "autocount-releases": {
+            "type": "bool",
+            "name": "Count Releases Too",
+            "description": "Include button releases (not just presses) when auto-counting frame windows.",
+            "default": false
+        }
+    }
+}
