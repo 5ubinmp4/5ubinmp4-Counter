@@ -69,11 +69,15 @@ class $modify(CounterPlayLayer, PlayLayer) {
 
 class $modify(CounterBaseGameLayer, GJBaseGameLayer) {
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
-        CounterEngine::get().onPhysicsStep(this);
+        if (!isHalfTick) {
+            CounterEngine::get().onPhysicsStep(this, isHalfTick, isLastTick);
+        }
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
 
-        if (auto* pl = static_cast<CounterPlayLayer*>(PlayLayer::get())) {
-            pl->refreshCounterHud();
+        if (!isHalfTick) {
+            if (auto* pl = static_cast<CounterPlayLayer*>(PlayLayer::get())) {
+                pl->refreshCounterHud();
+            }
         }
     }
 
