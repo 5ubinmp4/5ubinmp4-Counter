@@ -12,10 +12,54 @@ CounterEngine& CounterEngine::get() {
     return instance;
 }
 
+double CounterEngine::expectedTimeForPrecision(const std::vector<WindowSample>& samples, double L) {
+    if (samples.empty()) return 0.0;
+    constexpr double kRespawnSec = 0.5;
+    constexpr double kInvSqrt2 = 0.7071067811865475244;
+
+    double pReach = 1.0;
+    double expectedTa = 0.0;
+    for (const auto& s : samples) {
+        double t_i = s.timeSec + kRespawnSec;
+        double w_i = static_cast<double>(s.windowFrames) / 240.0;
+        double sigma_i = 0.5 * w_i * L;
+        double p_i = std::erf(sigma_i * kInvSqrt2);
+        double q_i = 1.0 - p_i;
+        expectedTa += t_i * pReach * q_i;
+        pReach *= p_i;
+    }
+    double tLast = samples.back().timeSec + kRespawnSec;
+    expectedTa += tLast * pReach;
+    if (pReach <= 1e-300) return 1e300;
+    return expectedTa / pReach;
+}
+
+double CounterEngine::computeRawPrecision(const std::vector<WindowSample>& samples) {
+    if (samples.empty()) return 0.0;
+    constexpr double kTarget24h = 86400.0;
+
+    double lo = 0.01;
+    double hi = 2000.0;
+    while (expectedTimeForPrecision(samples, hi) > kTarget24h && hi < 1e8) {
+        hi *= 2.0;
+    }
+    for (int i = 0; i < 42; ++i) {
+        double mid = 0.5 * (lo + hi);
+        if (expectedTimeForPrecision(samples, mid) > kTarget24h) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return 0.5 * (lo + hi);
+}
+
 void CounterEngine::onLevelInit(PlayLayer* pl) {
     m_currentFrame = 0;
     m_counts = {};
     m_lastWindow = {};
+    m_samples.clear();
+    m_rawPrecision = 0.0;
     m_p1PressFrame = -1;
     m_p2PressFrame = -1;
     m_replayCursor = 0;
@@ -49,9 +93,13 @@ void CounterEngine::onLevelReset(PlayLayer* pl) {
         m_inputs.clear();
         m_counts = {};
         m_lastWindow = {};
+        m_samples.clear();
+        m_rawPrecision = 0.0;
     } else if (m_mode == CounterMode::Live || m_mode == CounterMode::Replaying) {
         m_counts = {};
         m_lastWindow = {};
+        m_samples.clear();
+        m_rawPrecision = 0.0;
     }
 }
 
@@ -68,7 +116,6 @@ void CounterEngine::onLevelComplete(PlayLayer* pl) {
     if (m_mode == CounterMode::Recording) {
         m_mode = CounterMode::Live;
     } else if (m_mode == CounterMode::AutoCounting) {
-        // Reaching level complete means the shifted input survived!
         advanceAutoCountTest(pl, true);
     }
 }
@@ -97,7 +144,6 @@ void CounterEngine::onPhysicsStep(GJBaseGameLayer* layer) {
         return;
     }
 
-    // Replay or Auto-Count input injection at current physics frame
     if ((m_mode == CounterMode::Replaying || m_mode == CounterMode::AutoCounting) && !m_inputs.empty()) {
         while (m_replayCursor < m_inputs.size()) {
             int64_t targetFrame = getShiftedFrameForIndex(m_replayCursor);
@@ -120,7 +166,6 @@ void CounterEngine::onPhysicsStep(GJBaseGameLayer* layer) {
             m_replayCursor++;
         }
 
-        // Check survival horizon in Auto-Count mode
         if (m_mode == CounterMode::AutoCounting && m_currentFrame >= m_acTargetSurviveFrame) {
             advanceAutoCountTest(pl, true);
             return;
@@ -155,8 +200,7 @@ void CounterEngine::onHandleButton(GJBaseGameLayer* layer, bool down, int button
         } else if (pressRef >= 0) {
             int holdFrames = static_cast<int>(std::max<int64_t>(1, m_currentFrame - pressRef));
             pressRef = -1;
-            // In Live Mode, display tight micro-click hold windows (<= 12 frames at 240 TPS)
-            if (holdFrames <= 12) {
+            if (holdFrames <= 10) {
                 classifyAndRecordWindow(holdFrames, m_currentFrame);
             }
         }
@@ -165,47 +209,28 @@ void CounterEngine::onHandleButton(GJBaseGameLayer* layer, bool down, int button
 
 void CounterEngine::classifyAndRecordWindow(int windowFrames, int64_t atFrame) {
     windowFrames = std::max(1, windowFrames);
-    double equivFps = 240.0 / static_cast<double>(windowFrames);
+    if (windowFrames <= 10) {
+        m_counts.buckets[windowFrames - 1]++;
+        m_counts.totalCounted++;
+        m_samples.push_back({static_cast<double>(atFrame) / 240.0, windowFrames});
+        m_rawPrecision = computeRawPrecision(m_samples);
 
-    int tier = 0;
-    if (windowFrames <= 1) {
-        tier = 3;
-        m_counts.fp240++;
-    } else if (windowFrames <= 2) {
-        tier = 2;
-        m_counts.fp120++;
-    } else if (windowFrames <= 4) {
-        tier = 1;
-        m_counts.fp60++;
-    }
-    m_counts.totalCounted++;
+        m_lastWindow.valid = true;
+        m_lastWindow.windowFrames = windowFrames;
+        m_lastWindow.triggerFrame = atFrame;
+        m_lastWindow.label = fmt::format("{}f", windowFrames);
 
-    m_lastWindow.valid = true;
-    m_lastWindow.windowFrames = windowFrames;
-    m_lastWindow.equivFps = equivFps;
-    m_lastWindow.tier = tier;
-    m_lastWindow.triggerFrame = atFrame;
-
-    if (tier == 3) {
-        m_lastWindow.label = fmt::format("{}f (240 FPS FP!)", windowFrames);
-    } else if (tier == 2) {
-        m_lastWindow.label = fmt::format("{}f (120 FPS FP)", windowFrames);
-    } else if (tier == 1) {
-        m_lastWindow.label = fmt::format("{}f ({:.0f} FPS FP)", windowFrames, equivFps);
-    } else {
-        m_lastWindow.label = fmt::format("{}f ({:.0f} FPS)", windowFrames, equivFps);
-    }
-
-    if (tier >= 1) {
-        playWindowDing(tier);
+        if (windowFrames <= 4) {
+            playWindowDing(windowFrames);
+        }
     }
 }
 
-void CounterEngine::playWindowDing(int tier) {
+void CounterEngine::playWindowDing(int windowFrames) {
     if (!Mod::get()->getSettingValue<bool>("window-ding-sfx")) return;
     auto* audio = FMODAudioEngine::sharedEngine();
     if (!audio) return;
-    if (tier >= 3) {
+    if (windowFrames <= 1) {
         audio->playEffect("achievement_01.ogg");
     } else {
         audio->playEffect("crystal01.ogg");
@@ -216,6 +241,8 @@ void CounterEngine::startRecording() {
     m_inputs.clear();
     m_counts = {};
     m_lastWindow = {};
+    m_samples.clear();
+    m_rawPrecision = 0.0;
     m_mode = CounterMode::Recording;
 }
 
@@ -227,16 +254,16 @@ void CounterEngine::stopRecording() {
 
 bool CounterEngine::startAutoCount(PlayLayer* pl) {
     if (m_inputs.empty() || !pl) return false;
-
     for (auto& ev : m_inputs) {
         ev.counted = false;
         ev.earliestDelta = 0;
         ev.latestDelta = 0;
         ev.windowFrames = 0;
     }
-
     m_counts = {};
     m_lastWindow = {};
+    m_samples.clear();
+    m_rawPrecision = 0.0;
     m_mode = CounterMode::AutoCounting;
     m_acIndex = 0;
     selectNextAutoCountTarget(pl);
@@ -246,17 +273,13 @@ bool CounterEngine::startAutoCount(PlayLayer* pl) {
 void CounterEngine::selectNextAutoCountTarget(PlayLayer* pl) {
     bool countReleases = Mod::get()->getSettingValue<bool>("autocount-releases");
     while (m_acIndex < m_inputs.size()) {
-        if (m_inputs[m_acIndex].down || countReleases) {
-            break;
-        }
+        if (m_inputs[m_acIndex].down || countReleases) break;
         m_acIndex++;
     }
-
     if (m_acIndex >= m_inputs.size()) {
         finishAutoCount(pl);
         return;
     }
-
     int64_t lookahead = Mod::get()->getSettingValue<int64_t>("autocount-lookahead");
     m_acTestingEarlier = true;
     m_acEarliestSafe = 0;
@@ -271,7 +294,6 @@ void CounterEngine::advanceAutoCountTest(PlayLayer* pl, bool survived) {
         finishAutoCount(pl);
         return;
     }
-
     int maxRadius = static_cast<int>(Mod::get()->getSettingValue<int64_t>("autocount-radius"));
     int64_t lookahead = Mod::get()->getSettingValue<int64_t>("autocount-lookahead");
 
@@ -285,7 +307,6 @@ void CounterEngine::advanceAutoCountTest(PlayLayer* pl, bool survived) {
                 return;
             }
         }
-        // Switch to testing later frames (+1, +2, ...)
         m_acTestingEarlier = false;
         m_acDelta = 1;
         m_acTargetSurviveFrame = m_inputs[m_acIndex].frame + m_acDelta + lookahead;
@@ -301,8 +322,6 @@ void CounterEngine::advanceAutoCountTest(PlayLayer* pl, bool survived) {
                 return;
             }
         }
-
-        // Done counting this input!
         auto& ev = m_inputs[m_acIndex];
         ev.counted = true;
         ev.earliestDelta = m_acEarliestSafe;
@@ -320,6 +339,8 @@ void CounterEngine::finishAutoCount(PlayLayer* pl) {
     m_mode = CounterMode::Replaying;
     m_counts = {};
     m_lastWindow = {};
+    m_samples.clear();
+    m_rawPrecision = 0.0;
     m_acPendingReset = true;
 }
 
@@ -335,6 +356,8 @@ bool CounterEngine::startReplay(PlayLayer* pl) {
     m_mode = CounterMode::Replaying;
     m_counts = {};
     m_lastWindow = {};
+    m_samples.clear();
+    m_rawPrecision = 0.0;
     m_replayCursor = 0;
     m_acPendingReset = true;
     return true;
@@ -350,6 +373,8 @@ void CounterEngine::clearRecordedData() {
     m_inputs.clear();
     m_counts = {};
     m_lastWindow = {};
+    m_samples.clear();
+    m_rawPrecision = 0.0;
     m_mode = CounterMode::Live;
     m_acPendingReset = false;
 }
@@ -364,15 +389,15 @@ bool CounterEngine::hasCountedWindows() const {
 std::string CounterEngine::getStatusText() const {
     switch (m_mode) {
         case CounterMode::Live:
-            return "LIVE";
+            return "";
         case CounterMode::Recording:
-            return fmt::format("REC ({})", m_inputs.size());
+            return fmt::format("REC {}", m_inputs.size());
         case CounterMode::AutoCounting:
-            return fmt::format("COUNTING {}/{} ({:+}f)", m_acIndex + 1, m_inputs.size(), m_acDelta);
+            return fmt::format("COUNT {}/{} ({:+}f)", m_acIndex + 1, m_inputs.size(), m_acDelta);
         case CounterMode::Replaying:
-            return "REPLAY + COUNTER";
+            return "REPLAY";
     }
-    return "LIVE";
+    return "";
 }
 
 void CounterEngine::saveCountsForLevel() {
@@ -401,7 +426,7 @@ bool CounterEngine::loadCountsForLevel(int levelId) {
 
     std::istringstream iss(res.unwrap());
     std::string line;
-    if (!std::getline(iss, line)) return false; // header
+    if (!std::getline(iss, line)) return false;
 
     std::vector<InputEvent> loaded;
     while (std::getline(iss, line)) {
