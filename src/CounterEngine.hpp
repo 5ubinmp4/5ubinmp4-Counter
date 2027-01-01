@@ -14,15 +14,15 @@ enum class CounterMode {
 };
 
 struct InputEvent {
-    int64_t frame = 0; // Stored in 240Hz physics ticks
+    int64_t frame = 0;
     bool down = true;
     int button = 1;
     bool isPlayer1 = true;
 
     bool counted = false;
-    int earliestDelta = 0; // In active TPS steps (60 or 240)
+    int earliestDelta = 0;
     int latestDelta = 0;
-    int windowFrames = 0;  // Window in active TPS steps
+    int windowFrames = 0;
 };
 
 struct FrameFixPoint {
@@ -105,7 +105,7 @@ private:
     void captureFrameFix(PlayLayer* pl);
     void applyFrameFixUpTo(PlayLayer* pl, int64_t limitFrame);
 
-    void classifyAndRecordWindow(int windowFrames, int64_t atTick);
+    void classifyAndRecordWindow(PlayLayer* pl, int windowFrames, int64_t atTick, bool isPlayer1);
     void advanceAutoCountTest(PlayLayer* pl, bool survived);
     void selectNextAutoCountTarget(PlayLayer* pl);
     void finishAutoCount(PlayLayer* pl);
@@ -116,7 +116,7 @@ private:
     int m_levelId = 0;
     std::string m_levelName;
 
-    int64_t m_currentTick = 0; // Always full 240Hz physics ticks
+    int64_t m_currentTick = 0;
     bool m_injectingInput = false;
     bool m_levelFinished = false;
 
@@ -129,7 +129,7 @@ private:
     size_t m_fixCursor = 0;
 
     size_t m_acIndex = 0;
-    int m_acDelta = 0; // In active TPS steps
+    int m_acDelta = 0;
     bool m_acTestingEarlier = true;
     int m_acEarliestSafe = 0;
     int m_acLatestSafe = 0;
