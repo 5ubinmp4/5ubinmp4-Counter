@@ -8,9 +8,9 @@
     },
     "id": "5ubinmp4.5ubinmp4counter",
     "name": "5ubinmp4 Counter",
-    "version": "v1.0.0",
+    "version": "v1.2.0",
     "developer": "5ubinmp4",
-    "description": "NaN GD & Antic's Counter inspired Frame Window Counter for Geometry Dash.",
+    "description": "NaN GD & Antic's Counter inspired Frame Window Counter with 60 TPS & Anti-Desync Frame Fix.",
     "tags": [
         "gameplay",
         "utility",
@@ -22,6 +22,18 @@
             "type": "bool",
             "name": "Enable HUD Overlay",
             "description": "Show the 5ubinmp4 Counter HUD while playing levels.",
+            "default": true
+        },
+        "tps-60-mode": {
+            "type": "bool",
+            "name": "60 TPS Mode (Mobile 60fps)",
+            "description": "Snap recording, replay, and frame windows to 60 TPS (1 step = 4 physics ticks).",
+            "default": true
+        },
+        "frame-fix": {
+            "type": "bool",
+            "name": "Replay Frame Fix (Anti-Desync)",
+            "description": "Sync player position, velocity, and rotation during replay so 60fps runs never desync.",
             "default": true
         },
         "hud-position": {
@@ -62,8 +74,8 @@
         },
         "show-frame-number": {
             "type": "bool",
-            "name": "Show Physics Frame (240 TPS)",
-            "description": "Display the current 240 TPS physics frame counter.",
+            "name": "Show Frame Counter",
+            "description": "Display the current physics frame counter.",
             "default": true
         },
         "show-click-count": {
@@ -75,14 +87,14 @@
         "window-ding-sfx": {
             "type": "bool",
             "name": "Frame Perfect Ding SFX",
-            "description": "Play a subtle ding sound when a 60fps/120fps/240fps frame window triggers.",
+            "description": "Play a subtle ding sound when a tight frame window triggers.",
             "default": true
         },
         "autocount-radius": {
             "type": "int",
-            "name": "Auto-Count Search Radius (frames)",
-            "description": "Maximum frames earlier/later to test per click at 240 TPS (default 12 = 50ms).",
-            "default": 12,
+            "name": "Auto-Count Search Radius (steps)",
+            "description": "Maximum steps earlier/later to test per click (in 60 TPS or 240 TPS steps).",
+            "default": 10,
             "min": 2,
             "max": 48,
             "control": {
@@ -92,14 +104,14 @@
         },
         "autocount-lookahead": {
             "type": "int",
-            "name": "Auto-Count Lookahead (frames)",
-            "description": "How many 240 TPS frames after a shifted click the player must survive to count as safe.",
-            "default": 90,
-            "min": 20,
+            "name": "Auto-Count Lookahead (240Hz ticks)",
+            "description": "How many physics ticks after a shifted click the player must survive to count as safe.",
+            "default": 96,
+            "min": 24,
             "max": 360,
             "control": {
                 "slider": true,
-                "slider-step": 10
+                "slider-step": 12
             }
         },
         "autocount-releases": {
